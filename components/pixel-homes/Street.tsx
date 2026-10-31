@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react'
 import Link from 'next/link'
-import HouseSVG from './HouseSVG'
+import HouseSprite from './HouseSprite'
 import type { StreetHome } from '@/lib/pixel-homes/street'
 import type { RingSign } from '@/lib/pixel-homes/street-rings'
 import ThreadRing88x31Badge from '@/components/core/threadring/ThreadRing88x31Badge'
@@ -9,7 +9,8 @@ import ThreadRing88x31Badge from '@/components/core/threadring/ThreadRing88x31Ba
  * A street of pixel homes. Each lot is a 1x crop of the resident's yard
  * picture (the share snapshot's 512×352 card) around the house, so the art
  * stays crisp and the page doesn't ship every decoration's artwork. Homes
- * without a picture yet show just their house.
+ * without a picture yet show just their house, and so does an arriving one:
+ * its picture may or may not be drawn by then, and the house is what moves.
  *
  * Wide screens: lots side by side on a sidewalk, scrolling sideways.
  * Phones: lots stacked, scrolling down. Each lot is a plain link to the
@@ -83,11 +84,12 @@ export default function Street({ homes, at, ringSigns = [], arriving, mine }: St
             const name = home.displayName || home.username
             const yours = !!mine && home.username === mine
             const signsHere = ringSigns.filter((sign) => sign.afterUserId === home.userId)
+            const isArriving = home.username === arriving
             return (
               <React.Fragment key={home.userId}>
                 <li
                   id={`lot-${home.username}`}
-                  className={home.username === arriving ? 'ts-street-lot ts-street-lot--arriving' : 'ts-street-lot'}
+                  className={isArriving ? 'ts-street-lot ts-street-lot--arriving' : 'ts-street-lot'}
                 >
                   <Link
                     href={`/home/${encodeURIComponent(home.username)}`}
@@ -95,7 +97,7 @@ export default function Street({ homes, at, ringSigns = [], arriving, mine }: St
                     aria-label={`${home.number}, ${name}'s house${yours ? ', where you live' : ''}`}
                   >
                     <span className="ts-street-yard" aria-hidden="true">
-                      {home.snapshotCardUrl ? (
+                      {home.snapshotCardUrl && !isArriving ? (
                         // eslint-disable-next-line @next/next/no-img-element
                         <img
                           src={home.snapshotCardUrl}
@@ -114,11 +116,12 @@ export default function Street({ homes, at, ringSigns = [], arriving, mine }: St
                           className="absolute"
                           style={{ left: HOUSE_IN_LOT.x, top: HOUSE_IN_LOT.y, width: HOUSE_IN_LOT.width, height: HOUSE_IN_LOT.height }}
                         >
-                          <HouseSVG
+                          <HouseSprite
                             template={home.houseTemplate}
                             palette={home.palette}
                             customizations={home.houseCustomizations}
                             className="w-full h-full"
+                            blankWhileLoading
                           />
                         </span>
                       )}

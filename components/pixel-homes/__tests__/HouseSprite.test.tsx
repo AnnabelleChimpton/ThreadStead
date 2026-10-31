@@ -25,6 +25,11 @@ describe('HouseSprite', () => {
     expect(container.querySelector('[data-house-svg]')).not.toBeNull()
   })
 
+  test('blankWhileLoading still draws HouseSVG when there is no art to wait for', () => {
+    const { container } = render(<HouseSprite template="cabin_v1" palette="thread_sage" blankWhileLoading />)
+    expect(container.querySelector('[data-house-svg="cabin_v1"]')).not.toBeNull()
+  })
+
   describe('with layers', () => {
     const swapped: string[] = []
     beforeAll(() => {
@@ -57,6 +62,27 @@ describe('HouseSprite', () => {
       expect(imgs.every((src) => src?.startsWith('blob:layer-'))).toBe(true)
       // pixel_petals roof step 3 is #c4473a
       expect(swapped).toContain('196,71,58')
+    })
+
+    test('blankWhileLoading: no HouseSVG on the way to the art', async () => {
+      const { container } = render(<HouseSprite template="cabin_v1" palette="thread_sage" layerSet={set} customizations={{ roofColor: '#123456' }} blankWhileLoading />)
+      expect(container.querySelector('[data-house-svg]')).toBeNull()
+      await waitFor(() => expect(container.querySelector('[data-house-sprite="cabin_v1"]')).not.toBeNull())
+      expect(container.querySelector('[data-house-svg]')).toBeNull()
+    })
+
+    test('blankWhileLoading: HouseSVG after all when the art can\'t load', async () => {
+      const WorkingImage = (global as any).Image
+      ;(global as any).Image = class {
+        onerror: (() => void) | null = null
+        set src(_v: string) { setTimeout(() => this.onerror?.(), 0) }
+      }
+      try {
+        const { container } = render(<HouseSprite template="cabin_v1" palette="thread_sage" layerSet={set} customizations={{ roofColor: '#654321' }} blankWhileLoading />)
+        await waitFor(() => expect(container.querySelector('[data-house-svg="cabin_v1"]')).not.toBeNull())
+      } finally {
+        ;(global as any).Image = WorkingImage
+      }
     })
 
     test('own colours: the layers are painted in a ramp built from the picked colour', async () => {

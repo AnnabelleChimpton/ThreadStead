@@ -20,6 +20,8 @@ interface HouseSpriteProps {
   className?: string
   /** Draw this layer set whatever the flag says (admin previews of placeholder or new art) */
   layerSet?: HouseLayerSet
+  /** While the layers load, draw nothing instead of HouseSVG, so the old art never flashes */
+  blankWhileLoading?: boolean
 }
 
 /** One recoloured copy of each layer per set of colours, shared by every house on the page. */
@@ -67,10 +69,10 @@ const pct = (n: number, of: number) => `${(n / of) * 100}%`
  * A house from PNG layers in the resident's palette (art-direction T14).
  * Falls back to the code-drawn HouseSVG when the template has no layer art,
  * isn't switched on, the art can't show the home's choices (spriteDrawable),
- * or while the layers are loading. The sign, number, mat and lights are
+ * or while the layers are loading (unless blankWhileLoading). The sign, number, mat and lights are
  * still HouseSVG's, laid over the layers.
  */
-export default function HouseSprite({ template, palette, customizations, className = '', layerSet }: HouseSpriteProps) {
+export default function HouseSprite({ template, palette, customizations, className = '', layerSet, blankWhileLoading = false }: HouseSpriteProps) {
   const set = layerSet ?? houseLayerSet(template)
   const usable = !!set && spriteDrawable(set, customizations as Record<string, unknown>)
   const options = usable ? houseOptionSprites(template, set!, customizations as Record<string, unknown>) : []
@@ -79,22 +81,28 @@ export default function HouseSprite({ template, palette, customizations, classNa
   // The palette's ramps, with any part the resident coloured themselves built from their colour
   const colours = rampsKey(houseRamps(palette, customizations as Record<string, unknown>))
   const [urls, setUrls] = useState<{ key: string; list: string[] } | null>(null)
+  const [failedKey, setFailedKey] = useState<string | null>(null)
+  const key = `${colours}\n${sourcesKey}`
 
   useEffect(() => {
     if (!sourcesKey) return
     let cancelled = false
-    const key = `${colours}\n${sourcesKey}`
     const map = () => keyColourMap(palette, customizations as Record<string, unknown>)
     Promise.all(sourcesKey.split('\n').map((src) => recolouredLayerUrl(src, colours, map)))
       .then((list) => { if (!cancelled) setUrls({ key, list }) })
-      .catch(() => { if (!cancelled) setUrls(null) })
+      .catch(() => {
+        if (cancelled) return
+        setUrls(null)
+        setFailedKey(key)
+      })
     return () => { cancelled = true }
     // `colours` stands for palette + customizations' colours
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourcesKey, colours])
 
-  const ready = usable && urls?.key === `${colours}\n${sourcesKey}`
+  const ready = usable && urls?.key === key
   if (!ready) {
+    if (blankWhileLoading && usable && failedKey !== key) return <div className={className} />
     return <HouseSVG template={template} palette={palette} customizations={customizations} className={className} />
   }
 
