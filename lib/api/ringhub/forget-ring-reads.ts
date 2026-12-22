@@ -19,6 +19,7 @@ export function forgetRingReads(slug: string, userIds: string[] = []): void {
     (key) =>
       (key.startsWith('ring-members-all:') && key.endsWith(`:${slug}`)) ||
       key.startsWith('list-rings:') ||
+      key.startsWith('actor-badges:') ||
       key.startsWith('street-rings:actor:')
   )
   for (const userId of userIds) {

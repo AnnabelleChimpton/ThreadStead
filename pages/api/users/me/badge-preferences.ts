@@ -1,4 +1,5 @@
 // pages/api/users/me/badge-preferences.ts
+import { activeBadges } from '@/lib/api/ringhub/actor-badges'
 import type { NextApiRequest, NextApiResponse } from 'next'
 import { apiHandler } from '@/lib/api/handler'
 import { db } from '@/lib/config/database/connection'
@@ -69,10 +70,7 @@ async function getBadgePreferences(req: NextApiRequest, res: NextApiResponse, us
 
       // Fetch badges from Ring Hub
       // Use 'active' status to get all active badges (should include member, curator, owner roles)
-      const ringHubBadges = await publicClient.getActorBadges(userDID, {
-        status: 'active',
-        limit: 100 // Get all active badges for this user
-      })
+      const ringHubBadges = await activeBadges(publicClient, userDID)
 
 
       // Transform Ring Hub badges to our expected format

@@ -14,6 +14,8 @@
  * Never throws: a hub failure must not block local deletion.
  */
 
+import { db } from '@/lib/config/database/connection'
+import { queuePostChange, syncChanges } from './ring-delivery'
 import { createAuthenticatedRingHubClient } from "@/lib/api/ringhub/ringhub-user-operations";
 import { buildPostUri } from "@/lib/domain/posts/ringhub-metadata";
 
@@ -25,7 +27,7 @@ export interface RingHubRemovablePost {
   authorId: string;
   author: { primaryHandle: string | null };
   threadRingPostIds: unknown;
-  threadRings: Array<{ threadRing: { slug: string } }>;
+  threadRings: Array<{ threadRing: { slug: string; name?: string } }>;
 }
 
 export interface RingHubRemovalResult {
@@ -65,13 +67,22 @@ export async function removePostFromRingHub(
   reason: string
 ): Promise<RingHubRemovalResult> {
   const result: RingHubRemovalResult = { synced: false, affectedRings: [] };
-  if (post.threadRings.length === 0) return result;
+  const slugs = new Set([
+    ...post.threadRings.map(({ threadRing }) => threadRing.slug),
+    ...Object.keys(post.threadRingPostIds ?? {}),
+  ]);
+  if (slugs.size === 0) return result;
 
-  const client = createAuthenticatedRingHubClient(post.authorId);
+  let client: HubClient;
+  try {
+    client = createAuthenticatedRingHubClient(post.authorId);
+  } catch (error) {
+    console.error('Could not initialize RingHub removal', post.id, error);
+    return result;
+  }
   const covered = new Set<string>();
 
-  for (const { threadRing } of post.threadRings) {
-    const ringSlug = threadRing.slug;
+  for (const ringSlug of slugs) {
     // An earlier author removal already reached this ring.
     if (covered.has(ringSlug)) continue;
 
@@ -96,4 +107,32 @@ export async function removePostFromRingHub(
   result.affectedRings = [...covered];
   result.synced = covered.size > 0;
   return result;
+}
+
+// Both deletion routes commit the cleanup work with the deletion. Network
+// failures can delay withdrawal but cannot lose the destination or block deletion.
+export async function deleteAndWithdraw(post: RingHubRemovablePost, reason: string) {
+  const jobs = await db.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "Post" WHERE id = ${post.id} FOR UPDATE`
+    const links = await tx.postThreadRing.findMany({
+      where: { postId: post.id }, include: { threadRing: { select: { id: true, slug: true, name: true } } },
+    })
+    const pending = await queuePostChange(tx, { ...post, threadRings: links })
+    await tx.post.delete({ where: { id: post.id } })
+    await tx.threadRing.updateMany({
+      where: { id: { in: links.map(link => link.threadRingId) }, postCount: { gt: 0 } },
+      data: { postCount: { decrement: 1 } },
+    })
+    return pending
+  })
+  const result = await removePostFromRingHub(post, reason)
+  const known = new Set([...post.threadRings.map(r => r.threadRing.slug), ...Object.keys(post.threadRingPostIds ?? {})])
+  const uncertain = jobs.filter(job => !known.has(job.slug))
+  await syncChanges(uncertain)
+  if (result.synced) {
+    await db.ringDelivery.deleteMany({
+      where: { postId: post.id, slug: { in: result.affectedRings } },
+    }).catch(error => console.error('Could not clear removal jobs', error))
+  }
+  return result
 }

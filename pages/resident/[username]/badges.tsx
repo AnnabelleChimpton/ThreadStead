@@ -1,4 +1,5 @@
 // pages/resident/[username]/badges.tsx
+import { activeBadges } from '@/lib/api/ringhub/actor-badges'
 import React from 'react'
 import type { GetServerSideProps } from 'next'
 import Link from 'next/link'
@@ -274,7 +275,7 @@ export const getServerSideProps: GetServerSideProps<UserBadgesPageProps | Hidden
         const publicClient = getPublicRingHubClient()
         // Fetch badges from Ring Hub with a short SSR deadline.
         const ringHubBadges = await raceHubCall(
-          publicClient.getActorBadges(userDID, { status: 'active', limit: 100 })
+          activeBadges(publicClient, userDID)
         )
         if (ringHubBadges === HUB_TIMEOUT) {
           return {

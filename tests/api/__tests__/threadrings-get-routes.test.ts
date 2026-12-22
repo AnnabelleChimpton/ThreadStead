@@ -61,6 +61,26 @@ beforeEach(() => {
 })
 
 describe('my-memberships', () => {
+  test('reports an outage when the last successful list is over five minutes old', async () => {
+    ;(getSessionUser as jest.Mock).mockResolvedValue({ id: 'me', role: 'member' })
+    const getMyMemberships = jest.fn().mockResolvedValueOnce({ memberships: [], hasMore: false })
+      .mockRejectedValue(new Error('offline'))
+    ;(createAuthenticatedRingHubClient as jest.Mock).mockReturnValue({ getMyMemberships })
+    const now = Date.now()
+    const time = jest.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      expect((await call(myMembershipsHandler)).statusCode).toBe(200)
+      time.mockReturnValue(now + 60_000)
+      expect((await call(myMembershipsHandler)).statusCode).toBe(200)
+      time.mockReturnValue(now + 300_001)
+      const expired = await call(myMembershipsHandler)
+      expect(expired.statusCode).toBe(503)
+      expect(expired.body.degraded).toBe(true)
+    } finally {
+      time.mockRestore()
+    }
+  })
+
   test('signed out: 401, "Sign in first."', async () => {
     const res = await call(myMembershipsHandler)
     expect(res.statusCode).toBe(401)

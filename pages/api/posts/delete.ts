@@ -2,7 +2,7 @@ import type { NextApiRequest, NextApiResponse } from "next";
 import { db } from "@/lib/config/database/connection";
 import { getSessionUser } from "@/lib/auth/server";
 import { requireAction } from "@/lib/domain/users/capabilities";
-import { removePostFromRingHub } from "@/lib/domain/posts/ringhub-removal";
+import { deleteAndWithdraw } from "@/lib/domain/posts/ringhub-removal";
 import { withCsrfProtection } from "@/lib/server/http/csrf";
 import { withRateLimit } from "@/lib/server/http/rate-limit";
 
@@ -47,22 +47,8 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
   // Remove the hub PostRefs as the author (never blocks local deletion).
   const { synced: ringHubSynced, affectedRings: affectedRingsResult } =
-    await removePostFromRingHub(post, reason || "Author removed their own content");
+    await deleteAndWithdraw(post, reason || "Author removed their own content");
 
-  // Delete the post from local database (cascade will handle all associations).
-  // The cascade removes PostThreadRing rows but does NOT adjust ThreadRing.postCount,
-  // so decrement each associated ring's count here, clamped at 0 so it can't go negative.
-  const associatedRingIds = post.threadRings.map(ptr => ptr.threadRing.id);
-  await db.$transaction([
-    ...associatedRingIds.map(ringId =>
-      db.threadRing.updateMany({
-        where: { id: ringId, postCount: { gt: 0 } },
-        data: { postCount: { decrement: 1 } }
-      })
-    ),
-    db.post.delete({ where: { id } })
-  ]);
-  
   res.json({
     ok: true,
     ringHubSynced,

@@ -27,14 +27,12 @@ interface PostEditorPageProps {
 
 export default function PostEditorPage({ siteConfig, ringSlug }: PostEditorPageProps) {
   const router = useRouter();
-  const { user: currentUser } = useCurrentUser();
+  const { user: currentUser, loading } = useCurrentUser();
 
-  // Prompt response state
-  const [respondingToPrompt, setRespondingToPrompt] = useState<{
-    id: string;
-    title: string;
-    threadRingSlug: string;
-  } | null>(null);
+  const { promptId, threadRing, promptTitle } = router.query;
+  const respondingToPrompt = promptId && threadRing && promptTitle
+    ? { id: String(promptId), title: String(promptTitle), threadRingSlug: String(threadRing) }
+    : null;
 
   // Set when the post was created but didn't reach every ring it was meant for
   const [ringOutcome, setRingOutcome] = useState<RingOutcome | null>(null);
@@ -44,20 +42,7 @@ export default function PostEditorPage({ siteConfig, ringSlug }: PostEditorPageP
   const [postTitlesRequired, setPostTitlesRequired] = useState(true);
   useEffect(() => {
     fetchSiteConfig();
-    handleUrlParameters();
   }, []);
-
-  const handleUrlParameters = () => {
-    const { promptId, threadRing, promptTitle } = router.query;
-
-    if (promptId && threadRing && promptTitle) {
-      setRespondingToPrompt({
-        id: String(promptId),
-        title: String(promptTitle),
-        threadRingSlug: String(threadRing)
-      });
-    }
-  };
 
   const fetchSiteConfig = async () => {
     try {
@@ -114,8 +99,10 @@ export default function PostEditorPage({ siteConfig, ringSlug }: PostEditorPageP
 
         {ringOutcome ? (
           <RingOutcomePanel outcome={ringOutcome} onChange={setRingOutcome} />
-        ) : (
+        ) : loading ? <p>Loading editor…</p> : (
         <PostEditor
+          key={JSON.stringify([currentUser?.id, ringSlug, respondingToPrompt?.threadRingSlug, respondingToPrompt?.id])}
+          draftOwnerId={currentUser?.id ?? null}
           mode="create"
           onSubmit={handleSubmit}
           submitLabel="Publish Post"

@@ -10,11 +10,13 @@
  * for removal) and PostThreadRing rows (the "Posted to" line), only for rings
  * the hub accepted.
  */
-import { db } from '@/lib/config/database/connection'
-import { journalMetadata } from '@/lib/domain/posts/request'
+import { mirrorRingResults } from './ring-mirrors'
+export { mirrorRingResults } from './ring-mirrors'
+import { acknowledgeDelivery, beginDelivery, ringMetadata } from './ring-delivery'
+import type { RingDelivery } from '@prisma/client'
 import { createAuthenticatedRingHubClient } from '@/lib/api/ringhub/ringhub-user-operations'
 import { getSiteBaseUrl } from '@/lib/config/site-url'
-import { buildPostUri, generateTextPreview, generateExcerpt } from '@/lib/domain/posts/ringhub-metadata'
+import { buildPostUri } from '@/lib/domain/posts/ringhub-metadata'
 import {
   postToRings,
   refuseNonPublicPost,
@@ -86,42 +88,21 @@ async function sendViaRingHub({ post, authorHandle, userId, ringSlugs, promptId 
   const isLocalhost = baseUrl.includes('localhost') || baseUrl.includes('127.0.0.1')
   const uri = buildPostUri(authorHandle, post.id)
 
-  // Prompt details per ring, filled in while building each submission and
-  // reused after the hub accepts it.
-  const promptDetailsBySlug = new Map<string, any>()
-
+  const jobs = new Map<string, RingDelivery>()
   const results = await postToRings(authenticatedClient, ringSlugs, {
     visibility: post.visibility,
     // Dev mode workaround: a prompt response may target a ring the user
     // hasn't joined (all users used to share the server DID in dev).
     skipMembershipCheck: isLocalhost && !!promptId,
     buildSubmission: async ({ slug, name: ringName }) => {
-      const base = {
-        // The journal fields first, and only those (lib/domain/posts/request.ts):
-        // spread last, a post's metadata stood in for its title, type and author
-        ...(journalMetadata(post.metadata) ?? {}),
-        title: post.title.length > 200 ? post.title.substring(0, 197) + '...' : post.title,
-        textPreview: generateTextPreview(post.bodyText, post.bodyHtml, post.bodyMarkdown),
-        excerpt: generateExcerpt(post.bodyText, post.bodyHtml, post.bodyMarkdown),
-        publishedAt: (post.publishedAt ?? new Date()).toISOString(),
-        platform: 'blog',
-        threadRingSlug: slug,
-        threadRingName: ringName,
-        // Add user identification for dev mode workaround
-        threadsteadUserId: userId,
-        authorHandle,
-        // Spoiler content warning information
-        isSpoiler: post.isSpoiler || false,
-        contentWarning: post.contentWarning || null,
-      }
-
       const promptDetails = promptId ? await lookUpPrompt(slug, promptId, isLocalhost) : null
-      if (!promptDetails) return { uri, digest: `sha256:${post.id}`, metadata: base }
-
-      promptDetailsBySlug.set(slug, promptDetails)
+      const { post: current, job } = await beginDelivery(post.id, userId, slug, ringName, uri)
+      jobs.set(slug, job)
+      const base = ringMetadata(current, authorHandle ?? null, slug, ringName)
+      const submission = { uri: job.uri, digest: 'sha256:' + post.id, revision: job.revision }
+      if (!promptDetails) return { ...submission, metadata: base }
       return {
-        uri,
-        digest: `sha256:${post.id}`,
+        ...submission,
         metadata: {
           type: 'prompt_response',
           response: {
@@ -138,20 +119,17 @@ async function sendViaRingHub({ post, authorHandle, userId, ringSlugs, promptId 
     },
   })
 
-  await mirrorRingResults({ postId: post.id, userId, results })
+  // Leave the durable work pending if either mirror failed.
+  if (!await mirrorRingResults({ postId: post.id, userId, results })) return results
 
-  // If this was a prompt response, update the response count
-  for (const r of results) {
-    const promptDetails = promptDetailsBySlug.get(r.slug)
-    if (r.status === 'failed' || !promptDetails) continue
-    try {
-      const { createPromptService } = await import('@/lib/utils/data/prompt-service')
-      await createPromptService(r.slug).associatePostWithPrompt(userId, uri, promptId!, promptDetails.prompt.title)
-    } catch (countError) {
-      console.error(`Failed to update response count for prompt ${promptId} in ring ${r.slug}:`, countError)
+  // Prompt counts are derived from feed metadata. No second feed scan is needed.
+  for (const result of results) {
+    const job = jobs.get(result.slug)
+    if (job && result.status !== 'failed') {
+      try { await acknowledgeDelivery(job) }
+      catch (error) { console.error('Ring acknowledgement pending', job.postId, job.slug, error) }
     }
   }
-
   return results
 }
 
@@ -165,111 +143,5 @@ async function lookUpPrompt(slug: string, promptId: string, isLocalhost: boolean
     return promptDetails || devFallback
   } catch {
     return devFallback
-  }
-}
-
-export interface MirrorRingResultsInput {
-  postId: string
-  userId: string
-  results: RingPostResult[]
-}
-
-/**
- * Writes ThreadStead's two mirrors of what the hub accepted:
- *  - merges hub PostRef ids into Post.threadRingPostIds (keeps earlier rings)
- *  - links the post to each 'posted' ring (PostThreadRing) and bumps that
- *    ring's postCount, creating a local ThreadRing row for a hub ring we
- *    haven't seen yet. A ring the post is already linked to is left alone,
- *    so sending again never double-counts.
- *
- * Only 'posted' rings get a link. A 'pending' ring keeps its PostRef id (so
- * removal can find it) but isn't shown as "Posted to" until it's accepted.
- */
-export async function mirrorRingResults({ postId, userId, results }: MirrorRingResultsInput): Promise<void> {
-  const newIds: Record<string, string> = {}
-  for (const r of results) {
-    if (r.hubPostId) newIds[r.slug] = r.hubPostId
-  }
-  if (Object.keys(newIds).length > 0) {
-    try {
-      const current = await db.post.findUnique({ where: { id: postId }, select: { threadRingPostIds: true } })
-      const existing = (current?.threadRingPostIds as Record<string, string> | null) || {}
-      await db.post.update({ where: { id: postId }, data: { threadRingPostIds: { ...existing, ...newIds } } })
-    } catch (idMapError) {
-      console.error('Failed to save Ring Hub post ids:', idMapError)
-    }
-  }
-
-  const postedSlugs = results.filter((r) => r.status === 'posted').map((r) => r.slug)
-  if (postedSlugs.length === 0) return
-  const nameBySlug = new Map(results.map((r) => [r.slug, r.name]))
-
-  try {
-    const localRings = await db.threadRing.findMany({
-      where: { slug: { in: postedSlugs } },
-      select: { id: true, slug: true, name: true },
-    })
-    const ringsBySlug = new Map(localRings.map((ring) => [ring.slug, ring]))
-
-    // Create missing local ThreadRing records for Ring Hub rings. The hub
-    // owns the ring, so the poster isn't its curator: name the owner we
-    // track in RingHubOwnership, or no one (ownership transfer fills it in).
-    const missingSlugs = postedSlugs.filter((s) => !ringsBySlug.has(s))
-    const owners = missingSlugs.length > 0
-      ? await db.ringHubOwnership.findMany({
-          where: { ringSlug: { in: missingSlugs } },
-          select: { ringSlug: true, ownerUserId: true },
-        })
-      : []
-    const ownerBySlug = new Map(owners.map((o) => [o.ringSlug, o.ownerUserId]))
-    for (const slug of missingSlugs) {
-      try {
-        const ringName = nameBySlug.get(slug) || slug
-        const created = await db.threadRing.create({
-          data: {
-            uri: `${getSiteBaseUrl()}/tr/${slug}`,
-            name: ringName,
-            slug,
-            description: `RingHub ThreadRing: ${ringName}`,
-            visibility: 'public',
-            curatorId: ownerBySlug.get(slug) ?? null,
-            joinType: 'open',
-            postCount: 0,
-            memberCount: 1,
-          },
-          select: { id: true, slug: true, name: true },
-        })
-        ringsBySlug.set(slug, created)
-      } catch (createError) {
-        console.error(`Failed to create local ThreadRing ${slug}:`, createError)
-      }
-    }
-
-    const ringIds = Array.from(ringsBySlug.values()).map((ring) => ring.id)
-    if (ringIds.length === 0) return
-    const alreadyLinked = await db.postThreadRing.findMany({
-      where: { postId, threadRingId: { in: ringIds } },
-      select: { threadRingId: true },
-    })
-    const linked = new Set(alreadyLinked.map((l) => l.threadRingId))
-    const toLink = ringIds.filter((id) => !linked.has(id))
-    if (toLink.length === 0) return
-
-    // Link and bump postCount together, keeping counts symmetric with
-    // removal's decrement.
-    await db.$transaction([
-      db.postThreadRing.createMany({
-        data: toLink.map((threadRingId) => ({ postId, threadRingId, addedBy: userId })),
-        skipDuplicates: true,
-      }),
-      db.threadRing.updateMany({
-        where: { id: { in: toLink } },
-        data: { postCount: { increment: 1 } },
-      }),
-    ])
-  } catch (localAssocError) {
-    // The hub has the post, so the ring feed shows it; only the local
-    // "Posted to" mirror is missing. Don't fail the caller over it.
-    console.error('Failed to create local PostThreadRing associations:', localAssocError)
   }
 }

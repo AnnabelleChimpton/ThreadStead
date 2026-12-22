@@ -5,8 +5,7 @@ import { PROFILE_WITHOUT_PAGE } from "@/lib/domain/profile/profile-fields";
 
 import { getSessionUser } from "@/lib/auth/server";
 import { cleanAndNormalizeHtml, markdownToSafeHtml } from "@/lib/utils/sanitization/html";
-import { createAuthenticatedRingHubClient } from "@/lib/api/ringhub/ringhub-user-operations";
-import { buildPostUri, generateTextPreview, generateExcerpt } from "@/lib/domain/posts/ringhub-metadata";
+import { queuePostChange, syncChanges } from "@/lib/domain/posts/ring-delivery";
 import { withCsrfProtection } from "@/lib/server/http/csrf";
 import { withRateLimit } from "@/lib/server/http/rate-limit";
 import { queueTellLinkedSites } from "@/lib/webmentions/send";
@@ -100,96 +99,18 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
     data.metadata = journalMetadata(metadata) ?? Prisma.DbNull;
   }
 
-  // Update the post
-  const updated = await db.post.update({
-    where: { id },
-    data,
-    include: {
-      author: {
-        include: {
-          profile: PROFILE_WITHOUT_PAGE
-        }
+  const { updated, jobs } = await db.$transaction(async tx => {
+    const updated = await tx.post.update({
+      where: { id },
+      data: { ...data, updatedAt: new Date() },
+      include: {
+        author: { include: { profile: PROFILE_WITHOUT_PAGE } },
+        threadRings: { include: { threadRing: true } },
       },
-      threadRings: {
-        include: {
-          threadRing: true
-        }
-      }
-    }
-  });
-
-  // ThreadRing associations cannot be updated after post creation
-  // They are set during initial post creation and are immutable
-
-  // Propagate the edit to Ring Hub. Re-submitting the same uri as its author
-  // updates the PostRef's metadata (the hub's /trp/submit edit path), keyed on
-  // the canonical post URI, so we reuse create.ts's buildPostUri and preview
-  // helpers to keep the URI and metadata shape the same.
-  //
-  // Hub metadata is served to anyone, so a post that isn't public sends none
-  // of its words: its title, preview and journal fields are blanked, and the
-  // PostRef stays in its rings as a bare link (the post page says it's
-  // private). Making it public again sends them back. Taking it out of its
-  // rings instead would be for good: the hub keeps removed posts out.
-  //
-  // Best-effort per ring, non-fatal on failure (log, don't 500), mirroring
-  // create.ts's submit loop.
-  try {
-    const threadRingPostIds = (updated.threadRingPostIds as Record<string, string>) || {};
-    const ringSlugs = updated.threadRings
-      .map((ptr) => ptr.threadRing.slug)
-      // Only re-push rings we actually submitted to the hub (have a stored
-      // PostRef id keyed by slug). Rings without one were never accepted.
-      .filter((slug) => !!threadRingPostIds[slug]);
-
-    if (ringSlugs.length > 0) {
-      const authenticatedClient = createAuthenticatedRingHubClient(me.id);
-
-      const uri = buildPostUri(updated.author.primaryHandle, updated.id);
-      const digest = `sha256:${updated.id}`;
-      const textPreview = generateTextPreview(updated.bodyText, updated.bodyHtml, updated.bodyMarkdown);
-      const excerpt = generateExcerpt(updated.bodyText, updated.bodyHtml, updated.bodyMarkdown);
-
-      for (const slug of ringSlugs) {
-        try {
-          const membership = updated.threadRings.find(
-            (ptr) => ptr.threadRing.slug === slug
-          )?.threadRing;
-
-          const shared = { platform: "blog", threadRingSlug: slug, threadRingName: membership?.name || slug };
-          const metadata = updated.visibility !== "public" ? { ...shared, title: "", textPreview: "", excerpt: "" } : {
-            // The journal fields first, and only those, so nothing in them
-            // can stand in for the post's own fields below
-            ...(journalMetadata(updated.metadata) ?? {}),
-            ...shared,
-            title: updated.title.length > 200 ? updated.title.substring(0, 197) + "..." : updated.title,
-            textPreview,
-            excerpt,
-            publishedAt: (updated.publishedAt ?? updated.createdAt).toISOString(),
-            threadsteadUserId: me.id,
-            authorHandle: updated.author.primaryHandle,
-            isSpoiler: updated.isSpoiler || false,
-            contentWarning: updated.contentWarning || null,
-          };
-
-          await authenticatedClient.submitPost(slug, { uri, digest, metadata });
-        } catch (ringHubError: any) {
-          console.error(`❌ Failed to propagate post update to Ring Hub ring ${slug}:`, {
-            postId: id,
-            error: ringHubError?.message,
-            status: ringHubError?.status,
-          });
-          // Continue with other rings; hub sync failure must not fail the edit.
-        }
-      }
-    }
-  } catch (ringHubError: any) {
-    console.error("Failed to propagate post update to Ring Hub:", {
-      postId: id,
-      error: ringHubError?.message,
     });
-    // Non-fatal: the local edit already succeeded.
-  }
+    return { updated, jobs: await queuePostChange(tx, updated) };
+  });
+  await syncChanges(jobs);
 
   // Webmentions when what readers see changed: to the sites it links to now,
   // and to ones the old version linked to if that version was public too

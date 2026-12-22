@@ -148,6 +148,7 @@ export default function EditPostPage({ siteConfig, post, username }: EditPostPag
     isSpoiler: post.isSpoiler || false,
     contentWarning: post.contentWarning || "",
     selectedRings: getSelectedRings(),
+    metadata: post.metadata ?? undefined,
   };
 
   return (

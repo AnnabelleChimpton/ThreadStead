@@ -161,3 +161,19 @@ describe('describeRingFailure', () => {
     expect(describeRingFailure(error)).toBe(reason)
   })
 })
+
+test('stops a whole batch at its deadline, preserving confirmed submissions', async () => {
+  jest.useFakeTimers()
+  try {
+    const client = fakeClient(['a', 'b', 'c'], async slug => {
+      if (slug === 'b') await new Promise(() => {})
+      return { id: slug, status: 'ACCEPTED' }
+    })
+    const result = postToRings(client, ['a', 'b', 'c'], { visibility: 'public', buildSubmission: build })
+    await jest.advanceTimersByTimeAsync(15_000)
+    expect((await result).map(r => r.status)).toEqual(['posted', 'failed', 'failed'])
+    expect(client.submitPost).toHaveBeenCalledTimes(2)
+  } finally {
+    jest.useRealTimers()
+  }
+})

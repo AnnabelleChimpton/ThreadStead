@@ -1,5 +1,5 @@
 import type { NextApiRequest, NextApiResponse } from "next";
-import { Visibility, PostIntent } from "@prisma/client";
+import { Visibility, Prisma } from "@prisma/client";
 import { db } from "@/lib/config/database/connection";
 
 import { getSessionUser } from "@/lib/auth/server";
@@ -56,9 +56,12 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   const excerpt = generateExcerpt(bodyText, safeHtml, bodyMarkdown);
   const publishedAt = new Date(); // Use current time as published time
 
+  const { publishId } = parsed.data;
+  let replay = false;
   const post = await db.post.create({
     data: {
       authorId: viewer.id,
+      publishId,
       title: titleValidation.normalized, // Use validated title
       intent: intent ?? null,
       bodyText: bodyText ?? null,
@@ -79,6 +82,13 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
       publishedAt: publishedAt,
       platform: "blog", // ThreadStead posts are blog-style
     },
+  }).catch(async error => {
+    // A lost HTTP reply or overlapping submit must resolve to the original post.
+    if (!publishId || !(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
+    const saved = await db.post.findUnique({ where: { authorId_publishId: { authorId: viewer.id, publishId } } });
+    if (!saved) throw error;
+    replay = true;
+    return saved;
   });
 
   // Get author info for post URI generation
@@ -104,11 +114,10 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
   });
 
   // Webmentions to the sites it links to, in the background (public posts only)
-  queueTellLinkedSites(db, post.id, { authorId: viewer.id });
+  if (!replay) queueTellLinkedSites(db, post.id, { authorId: viewer.id });
 
-  // 201 because the post exists; `rings` says where it landed. A ring with
-  // status 'failed' did NOT get the post, and `reason` says why.
-  res.status(201).json({
+  // A failed ring result can also mean the acknowledgement timed out.
+  res.status(replay ? 200 : 201).json({
     post: {
       ...post,
       authorUsername: postWithAuthor?.author?.primaryHandle?.split('@')[0],
@@ -119,4 +128,3 @@ async function handler(req: NextApiRequest, res: NextApiResponse) {
 
 // Apply CSRF protection and rate limiting
 export default withRateLimit('posts')(withCsrfProtection(handler));
-

@@ -163,6 +163,9 @@ export class AuthenticatedRingHubClient {
    * Submit a post to a ring as this user (dev: server proxy, prod: user DID)
    */
   async submitPost(ringSlug: string, postSubmission: {
+    revision?: number
+    updateOnly?: boolean
+    redact?: boolean
     uri: string
     digest: string
     metadata?: any

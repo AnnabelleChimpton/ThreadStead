@@ -164,13 +164,39 @@ export async function removeUserPostsFromRingHub(userId: string, reason: string)
     },
     orderBy: { createdAt: "asc" },
   });
-  if (posts.length === 0) return result;
+  const deliveries = await db.ringDelivery.findMany({ where: { authorId: userId } });
+  if (!posts.length && !deliveries.length) return result;
 
   // Only sign as the author with the key the hub knows. Without a UserDID
   // row the client would mint a new key, which the hub has never seen.
   result.hadKey = !!(await db.userDID.findUnique({ where: { userId }, select: { userId: true } }));
-  const author: Curator | null = result.hadKey ? createAuthenticatedRingHubClient(userId) : null;
+  const author = result.hadKey ? createAuthenticatedRingHubClient(userId) : null;
   const hubReason = reason.slice(0, MAX_REASON_LENGTH);
+
+  // A lost acknowledgement or a pending withdrawal can outlive both mirrors
+  // (and even the local post). Resolve these while the author can still sign.
+  const stored = new Map(posts.map(p => [p.id, p.threadRingPostIds as Record<string, string> | null]));
+  for (const job of deliveries) {
+    if (stored.get(job.postId)?.[job.slug]) continue;
+    const row = { postId: job.postId, ringSlug: job.slug };
+    try {
+      if (!author) throw Error("No local signing key for outstanding ring delivery");
+      const ref = await author.submitPost(job.slug, {
+        uri: job.uri, digest: 'sha256:' + job.postId, revision: job.revision + 1,
+        updateOnly: true, redact: true,
+      });
+      await author.curatePost(ref.id, "remove", { reason: hubReason });
+      result.removals.push({ ...row, outcome: "removed", signer: "author" });
+    } catch (error: any) {
+      if (error?.status === 404 && ["Not found", "Reference not found"].includes(error.data?.error)) {
+        result.removals.push({ ...row, outcome: "not_on_hub" });
+      } else {
+        const failure = { ...row, outcome: "failed" as const, error: errorText(error) };
+        result.removals.push(failure);
+        result.failed.push(failure);
+      }
+    }
+  }
 
   const ownerOf = ringOwners(reader);
 

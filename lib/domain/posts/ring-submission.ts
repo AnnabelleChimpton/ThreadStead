@@ -26,6 +26,7 @@ export interface RingPostResult {
 }
 
 export interface RingSubmission {
+  revision?: number
   uri: string
   digest: string
   metadata?: Record<string, unknown>
@@ -105,6 +106,24 @@ export function describeRingFailure(error: unknown): string {
   return "Ring Hub didn't respond. Try again later."
 }
 
+// One budget for memberships, prompt lookup and every submission combined.
+// Once it runs out, do not start another write. A timed-out write may have
+// committed, so its durable destination is left for reconciliation.
+async function withinBudget<T>(deadline: number, run: () => Promise<T> | T): Promise<T> {
+  const left = deadline - Date.now()
+  const timeout = new RingHubUnavailableError('Ring submission deadline reached')
+  if (left <= 0) throw timeout
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      run(),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(timeout), left) }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export interface PostToRingsOptions {
   /** The post's visibility. Anything but 'public' is refused before any hub call. */
   visibility: string
@@ -129,9 +148,10 @@ export async function postToRings(
   const slugs = Array.from(new Set(requestedSlugs.filter((s) => typeof s === 'string' && s.length > 0)))
   if (slugs.length === 0) return []
 
+  const deadline = Date.now() + 15_000
   let memberships: MembershipSummary[]
   try {
-    memberships = await getAllActiveMemberships(client)
+    memberships = await withinBudget(deadline, () => getAllActiveMemberships(client))
   } catch (error) {
     console.error('Ring Hub memberships lookup failed before ring submission:', error)
     const reason = describeRingFailure(error)
@@ -148,8 +168,8 @@ export async function postToRings(
     }
 
     try {
-      const submission = await options.buildSubmission({ slug, name })
-      const ref = await client.submitPost(slug, submission)
+      const submission = await withinBudget(deadline, () => options.buildSubmission({ slug, name }))
+      const ref = await withinBudget(deadline, () => client.submitPost(slug, submission))
       // Only an explicit PENDING (curated rings) is held back. A success with
       // no status is treated as accepted, as before.
       results.push({

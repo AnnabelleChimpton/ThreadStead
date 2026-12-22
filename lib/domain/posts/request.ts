@@ -28,6 +28,7 @@ const BODY_MAX = 500_000;
 
 /** The fields create and edit share; every one optional (edit leaves out what doesn't change) */
 export const postFieldsSchema = z.object({
+  publishId: z.string().uuid().optional(),
   title: z.string().max(1000).optional(),
   bodyText: z.string().max(BODY_MAX).optional(),
   bodyHtml: z.string().max(BODY_MAX).optional(),

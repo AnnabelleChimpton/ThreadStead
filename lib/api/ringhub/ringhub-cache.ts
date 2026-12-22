@@ -2,9 +2,8 @@
  * Small in-process TTL cache with stale-while-revalidate for Ring Hub READS.
  *
  * Single-server deployment (server.js), so a module-level Map is safe and shared
- * across requests. This layer NEVER throws on its own: if the underlying fetch
- * fails and we hold a stale value, we return the stale value; only when there is
- * nothing cached at all do we rethrow the fetch error to the caller.
+ * across requests. By default an expired value can still cover an outage.
+ * Callers that need a hard freshness limit can disable that fallback.
  *
  * Semantics of `cached(key, ttlMs, staleMs, fetchFn)`:
  *   - Fresh   (age <= ttlMs):            return cached value immediately.
@@ -25,8 +24,21 @@ const MAX_ENTRIES = 1000;
 // Module-level store. Map preserves insertion order, which we use for oldest-first eviction.
 const store = new Map<string, CacheEntry<unknown>>();
 
-// Track in-flight background refreshes so we don't stampede the hub for the same key.
-const refreshing = new Set<string>();
+// Only the most recent read may fill a key. Invalidation removes its token
+// even when a cold load has not written a cache entry yet.
+const pending = new Map<string, symbol>();
+
+async function load<T>(key: string, fetchFn: () => Promise<T>): Promise<T> {
+  const token = Symbol();
+  pending.set(key, token);
+  try {
+    const value = await fetchFn();
+    if (pending.get(key) === token) setEntry(key, value);
+    return value;
+  } finally {
+    if (pending.get(key) === token) pending.delete(key);
+  }
+}
 
 function evictIfNeeded(): void {
   while (store.size > MAX_ENTRIES) {
@@ -48,19 +60,7 @@ function setEntry<T>(key: string, value: T): void {
  * failure we keep the existing stale entry so the next read can serve it.
  */
 function backgroundRefresh<T>(key: string, fetchFn: () => Promise<T>): void {
-  if (refreshing.has(key)) return;
-  refreshing.add(key);
-  // Intentionally not awaited.
-  void (async () => {
-    try {
-      const value = await fetchFn();
-      setEntry(key, value);
-    } catch {
-      // Keep the stale entry; swallow the error so background work never throws.
-    } finally {
-      refreshing.delete(key);
-    }
-  })();
+  if (!pending.has(key)) void load(key, fetchFn).catch(() => {});
 }
 
 /**
@@ -76,7 +76,8 @@ export async function cached<T>(
   key: string,
   ttlMs: number,
   staleMs: number,
-  fetchFn: () => Promise<T>
+  fetchFn: () => Promise<T>,
+  { allowExpiredOnError = true } = {}
 ): Promise<T> {
   const entry = store.get(key) as CacheEntry<T> | undefined;
 
@@ -93,33 +94,31 @@ export async function cached<T>(
     // Expired: try to refresh, but fall back to the (very) stale value on failure
     // rather than throwing when we have something to serve.
     try {
-      const value = await fetchFn();
-      setEntry(key, value);
-      return value;
+      return await load(key, fetchFn);
     } catch (error) {
+      if (!allowExpiredOnError) throw error;
       return entry.value;
     }
   }
 
   // Nothing cached: await the fetch. If it throws, the error propagates (the cache
   // layer itself adds no error) so callers can render a degraded state.
-  const value = await fetchFn();
-  setEntry(key, value);
-  return value;
+  return load(key, fetchFn);
 }
 
 /** Remove a single key (e.g. after a write invalidates a read). Test/maintenance helper. */
 export function invalidate(key: string): void {
+  pending.delete(key);
   store.delete(key);
 }
 
 /** Remove every key the test matches (per-viewer keys for one ring, say). */
 export function invalidateMatching(test: (key: string) => boolean): void {
-  for (const key of store.keys()) if (test(key)) store.delete(key);
+  for (const key of new Set([...store.keys(), ...pending.keys()])) if (test(key)) invalidate(key);
 }
 
 /** Clear the entire cache. Primarily for tests. */
 export function clearCache(): void {
   store.clear();
-  refreshing.clear();
+  pending.clear();
 }

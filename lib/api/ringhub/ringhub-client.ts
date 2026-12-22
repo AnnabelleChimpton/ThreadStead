@@ -531,6 +531,9 @@ export class RingHubClient {
    * Submit post to ring
    */
   async submitPost(ringSlug: string, postSubmission: {
+    revision?: number
+    updateOnly?: boolean
+    redact?: boolean
     uri: string
     digest: string
     actorDid?: string

@@ -25,3 +25,19 @@ it('drops what the write changed, and only that', async () => {
     'ring:gardens': 'old', 'ring-members-all:u1:gardens': 'old', 'my-memberships:u2': 'old',
   })
 })
+
+it('discards a late cold load and a late background refresh when a join changes the list', async () => {
+  clearCache()
+  const key = 'ring-members-all:u2:knits'
+  const first = cached(key, 1000, 1000, async () => 'before')
+  forgetRingReads('knits', ['u1'])
+  await first
+  expect(await cached(key, 1000, 1000, async () => 'after')).toBe('after')
+  let finish!: (value: string) => void
+  const pending = new Promise<string>(resolve => { finish = resolve })
+  await cached(key, -1, 10000, () => pending)
+  forgetRingReads('knits', ['u1'])
+  finish('late')
+  await pending
+  expect(await cached(key, 1000, 1000, async () => 'newest')).toBe('newest')
+})

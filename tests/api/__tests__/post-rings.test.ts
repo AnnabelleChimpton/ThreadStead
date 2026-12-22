@@ -35,7 +35,7 @@ jest.mock('@/lib/config/database/connection', () => ({
     },
     threadRing: {
       findMany: jest.fn(async ({ where }: any) => state.rings.filter((r) => where.slug.in.includes(r.slug))),
-      create: jest.fn(async ({ data }: any) => {
+      upsert: jest.fn(async ({ create: data }: any) => {
         const ring = { id: `local-${data.slug}`, slug: data.slug, name: data.name, postCount: data.postCount }
         state.rings.push(ring)
         return ring
@@ -51,11 +51,22 @@ jest.mock('@/lib/config/database/connection', () => ({
       findMany: jest.fn(async ({ where }: any) =>
         state.links.filter((l) => l.postId === where.postId && where.threadRingId.in.includes(l.threadRingId))
       ),
-      createMany: jest.fn(async ({ data }: any) => {
-        state.links.push(...data)
+      createManyAndReturn: jest.fn(async ({ data }: any) => {
+        const added = data.filter((row: Link) => !state.links.some(l => l.postId === row.postId && l.threadRingId === row.threadRingId))
+        state.links.push(...added)
+        return added
       }),
     },
-    $transaction: jest.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
+    async $transaction(work: any) { return work(this) },
+    $queryRaw: jest.fn(),
+    $executeRaw: jest.fn(async (_sql, ids, postId) => {
+      const post = state.posts.find(p => p.id === postId)
+      post.threadRingPostIds = { ...post.threadRingPostIds, ...JSON.parse(ids) }
+    }),
+    ringDelivery: {
+      upsert: jest.fn(async ({ create }) => ({ ...create, revision: 1 })),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
   },
 }))
 jest.mock('@/lib/auth/server', () => ({ getSessionUser: jest.fn() }))

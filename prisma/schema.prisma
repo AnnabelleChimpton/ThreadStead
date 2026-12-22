@@ -49,6 +49,7 @@ model User {
   photoComments             PhotoComment[]            @relation("PhotoCommentAuthor")
   installs                  PluginInstall[]
   posts                     Post[]
+  ringDeliveries            RingDelivery[]
   postViews                 PostView[]                @relation("PostViews")
   postThreadRingAdditions   PostThreadRing[]          @relation("PostThreadRingAdditions")
   profile                   Profile?
@@ -328,7 +329,27 @@ model PixelHomeVisitor {
   @@index([visitorId, visitedAt])
 }
 
+// Durable list of possible hub references, including attempts whose reply was lost.
+// No post FK: a missing post tells the retry worker to withdraw the reference.
+model RingDelivery {
+  postId   String
+  slug     String
+  authorId String
+  uri      String
+  name     String
+  author   User      @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  revision Int       @default(1)
+  dueAt    DateTime?
+  attempts Int       @default(0)
+
+  @@id([postId, slug])
+  @@index([dueAt])
+  @@index([authorId])
+}
+
 model Post {
+  publishId         String?
+  @@unique([authorId, publishId])
   id                String                   @id @default(cuid())
   authorId          String
   createdAt         DateTime                 @default(now())

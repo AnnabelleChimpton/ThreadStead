@@ -21,6 +21,7 @@
  * (the caller passes those), and rings the viewer has blocked are left out.
  * The street page asks once per street; no lot makes a request of its own.
  */
+import { activeBadges } from '@/lib/api/ringhub/actor-badges'
 import type { PrismaClient } from '@prisma/client'
 import { z } from 'zod'
 import { cached } from '@/lib/api/ringhub/ringhub-cache'
@@ -82,7 +83,7 @@ async function settleBy<T>(promises: Promise<T>[], deadline: number): Promise<Ar
 /** A resident's PUBLIC rings, from their active hub badges. Cached per DID. */
 export function publicRingsOf(hub: HubReader, did: string): Promise<RingRef[]> {
   return cached(`street-rings:actor:${did}`, RING_CACHE_FRESH_MS, RING_CACHE_STALE_MS, async () => {
-    const { badges } = await hub.getActorBadges(did, { status: 'active', limit: 100 })
+    const { badges } = await activeBadges(hub, did)
     const rings = new Map<string, RingRef>()
     for (const b of badges) {
       if (b.isRevoked || b.ring.visibility !== 'PUBLIC') continue

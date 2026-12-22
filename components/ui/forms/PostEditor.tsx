@@ -27,6 +27,7 @@ type ThreadRingMembership = {
 };
 
 interface PostEditorProps {
+  draftOwnerId?: string | null;
   mode?: "create" | "edit";
   initialData?: {
     id?: string;
@@ -92,6 +93,7 @@ const TOOLBAR_ITEMS = [
 
 export default function PostEditor({
   mode = "create",
+  draftOwnerId,
   initialData,
   onSubmit,
   onCancel,
@@ -126,7 +128,8 @@ export default function PostEditor({
   const [isMetadataOpen, setIsMetadataOpen] = useState(false);
 
   const [threadRings, setThreadRings] = useState<ThreadRingMembership[]>([]);
-  const [selectedRings, setSelectedRings] = useState<string[]>(initialData?.selectedRings || []);
+  const [chosenRings, setSelectedRings] = useState<string[]>(initialData?.selectedRings || []);
+  const selectedRings = respondingToPrompt ? [respondingToPrompt.threadRingSlug] : chosenRings;
   // "Only me" and a ring pull in opposite directions; say so where both choices are made
   const privateWithRing = mode === "create" && visibility === "private" && selectedRings.length > 0;
   const [ringsLoading, setRingsLoading] = useState(false);
@@ -141,44 +144,72 @@ export default function PostEditor({
 
   const [previewHtml, setPreviewHtml] = useState("<p class='opacity-60'>(Nothing to preview)</p>");
 
-  // Auto-save key
-  const DRAFT_KEY = "threadstead_post_draft";
+  // The page remounts this editor when the resident or destination changes.
+  const scope = respondingToPrompt ? ["prompt", respondingToPrompt.threadRingSlug, respondingToPrompt.id]
+    : ["post", ...(initialData?.selectedRings ?? [])];
+  const draftKey = mode === "create" && draftOwnerId !== null
+    ? "threadstead_post_draft:v2:" + JSON.stringify([draftOwnerId, ...scope]) : null;
+  const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const published = useRef(false);
+  const attempt = useRef<{ id: string; snapshot: string } | null>(null);
+  const [storageError, setStorageError] = useState(false);
 
-  // Load draft on mount
   useEffect(() => {
-    if (mode === "create" && !initialData) {
-      const saved = localStorage.getItem(DRAFT_KEY);
-      if (saved) {
-        try {
-          const { title: sTitle, content: sContent, intent: sIntent } = JSON.parse(saved);
-          if (sTitle) setTitle(sTitle);
-          if (sContent) setContent(sContent);
-          if (sIntent) setIntent(sIntent);
-        } catch (e) {
-          console.error("Failed to load draft", e);
-        }
+    if (!draftKey) return;
+    try {
+      const raw = localStorage.getItem(draftKey);
+      if (!raw) return;
+      const { publishId, ...draft } = JSON.parse(raw);
+      if (typeof draft.title !== "string" || typeof draft.content !== "string") return;
+      setTitle(draft.title);
+      setContent(draft.content);
+      setVisibility(VIS_OPTS.includes(draft.visibility) ? draft.visibility : "private");
+      if (INTENT_OPTS.some(option => option.v === draft.intent)) setIntent(draft.intent);
+      if (Array.isArray(draft.rings) && draft.rings.every((r: unknown) => typeof r === "string")) setSelectedRings(draft.rings);
+      setIsSpoiler(draft.isSpoiler === true);
+      const text = (value: unknown) => typeof value === "string" ? value : "";
+      setContentWarning(text(draft.contentWarning));
+      setMood(text(draft.mood));
+      setReading(text(draft.reading));
+      setListeningTo(text(draft.listeningTo));
+      setDrinking(text(draft.drinking));
+      setLocation(text(draft.location));
+      if (typeof publishId === "string") attempt.current = { id: publishId, snapshot: JSON.stringify(draft) };
+    } catch { setStorageError(true); }
+  }, [draftKey]);
+
+  const snapshot = JSON.stringify({ title, content, intent, visibility, rings: chosenRings,
+    isSpoiler, contentWarning, mood, reading, drinking, listeningTo, location });
+  const saveDraft = useCallback(() => {
+    if (!draftKey || published.current) return;
+    try {
+      const draft = JSON.parse(snapshot);
+      if (!draft.title && !draft.content) {
+        localStorage.removeItem(draftKey);
+        return;
       }
-    }
-  }, [mode, initialData]);
+      const publishId = attempt.current?.snapshot === snapshot ? attempt.current.id : undefined;
+      localStorage.setItem(draftKey, JSON.stringify({ ...draft, publishId }));
+      setStorageError(false);
+      setDraftSaved(true);
+      if (savedTimer.current) clearTimeout(savedTimer.current);
+      savedTimer.current = setTimeout(() => setDraftSaved(false), 2000);
+    } catch { setStorageError(true); }
+  }, [draftKey, snapshot]);
 
-  // Save draft on change
   useEffect(() => {
-    if (mode === "create" && !initialData) {
-      const timeout = setTimeout(() => {
-        // Intent alone isn't a draft — it has a default
-        if (title || content) {
-          localStorage.setItem(DRAFT_KEY, JSON.stringify({ title, content, intent }));
-          setDraftSaved(true);
-          setTimeout(() => setDraftSaved(false), 2000);
-        }
-      }, 1000);
-      return () => clearTimeout(timeout);
-    }
-  }, [title, content, intent, mode, initialData]);
+    if (!draftKey) return;
+    const timeout = setTimeout(saveDraft, 1000);
+    return () => {
+      clearTimeout(timeout);
+      if (savedTimer.current) clearTimeout(savedTimer.current);
+    };
+  }, [draftKey, saveDraft]);
 
-  // Clear draft on unmount or submit (handled in submit)
   const clearDraft = () => {
-    localStorage.removeItem(DRAFT_KEY);
+    if (!draftKey) return;
+    published.current = true;
+    try { localStorage.removeItem(draftKey); } catch { setStorageError(true); }
   };
 
   // Warn on unload
@@ -247,21 +278,6 @@ export default function PostEditor({
   useEffect(() => {
     fetchThreadRingMemberships();
   }, []);
-
-  // Update selected rings when prompt data is available and threadrings are loaded
-  useEffect(() => {
-    if (respondingToPrompt) {
-      if (threadRings.length === 0 && respondingToPrompt.threadRingSlug) {
-        setSelectedRings([respondingToPrompt.threadRingSlug]);
-      } else if (threadRings.length > 0) {
-        const ring = threadRings.find(r => r.slug === respondingToPrompt.threadRingSlug);
-
-        if (ring && !selectedRings.includes(ring.slug)) {
-          setSelectedRings([ring.slug]);
-        }
-      }
-    }
-  }, [respondingToPrompt, threadRings, selectedRings]);
 
   const fetchThreadRingMemberships = async () => {
     setRingsLoading(true);
@@ -690,7 +706,7 @@ export default function PostEditor({
       }
 
       // Add metadata if any field is populated
-      if (mood || listeningTo || reading || drinking || location) {
+      if (mode === "edit" || mood || listeningTo || reading || drinking || location) {
         payload.metadata = {
           mood: mood.trim() || undefined,
           listeningTo: listeningTo.trim() || undefined,
@@ -700,9 +716,13 @@ export default function PostEditor({
         };
       }
 
-      if (isSpoiler) {
-        payload.isSpoiler = true;
-        payload.contentWarning = contentWarning.trim() || null;
+      payload.isSpoiler = isSpoiler;
+      payload.contentWarning = isSpoiler ? contentWarning.trim() || null : null;
+      if (mode === "create") {
+        // Retries reuse the original id, including after restoring the draft.
+        if (attempt.current?.snapshot !== snapshot) attempt.current = { id: crypto.randomUUID(), snapshot };
+        payload.publishId = attempt.current.id;
+        saveDraft();
       }
 
       if (selectedRings.length > 0) {
@@ -734,6 +754,7 @@ export default function PostEditor({
 
   return (
     <div className="w-full">
+      {storageError && <p role="alert">Draft storage is unavailable. Keep a copy before leaving this page.</p>}
       {/* Prompt Response Banner */}
       {respondingToPrompt && (
         <div className="w-full bg-nb-paper border-b-2 border-nb-ink-mid/50 p-4 mb-6">

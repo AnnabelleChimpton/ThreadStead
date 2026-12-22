@@ -34,7 +34,7 @@ export default apiHandler(
       return res.json({
         success: true,
         message: "You're in.",
-        role: "member",
+        role: joinResult.membership.role === "owner" ? "curator" : "member",
         // The hub nests the badge: { membership, badge: { id, url } | null }.
         // The old membership.badgeId read was always undefined on the wire.
         badgeId: joinResult.badge?.id

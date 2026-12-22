@@ -48,7 +48,8 @@ export default apiHandler({ methods: ["GET"], auth: "user" }, async (_req, res, 
             visibility: membership.ringVisibility.toLowerCase(), // Convert to lowercase
           }))
           .sort((a, b) => a.name.localeCompare(b.name));
-      }
+      },
+      { allowExpiredOnError: false }
     );
 
     return res.status(200).json({ rings });

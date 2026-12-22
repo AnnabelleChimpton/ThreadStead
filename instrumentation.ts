@@ -20,6 +20,9 @@ export async function register() {
     // graph is evaluated once per page bundle in dev.
     await import('./lib/domain/threadrings/reconciliation-bootstrap');
 
+    const { startDeliveryRetries } = await import('./lib/domain/posts/ring-delivery');
+    startDeliveryRetries();
+
     // Daily re-check of residents' Bluesky handles (production only)
     const { startBlueskyRecheck } = await import('./lib/domain/bluesky/recheck-scheduler');
     startBlueskyRecheck();

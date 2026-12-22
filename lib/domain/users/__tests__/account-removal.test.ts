@@ -15,6 +15,7 @@
 jest.mock('@/lib/config/database/connection', () => ({
   db: {
     post: { findMany: jest.fn() },
+    ringDelivery: { findMany: jest.fn(async () => []) },
     user: { findUnique: jest.fn(), delete: jest.fn() },
     userDID: { findUnique: jest.fn() },
     threadRing: { deleteMany: jest.fn() },
@@ -92,6 +93,7 @@ function curator(
     return result
   }
   return {
+    submitPost: jest.fn(async () => ({ id: 'recovered' })),
     curatePost: jest.fn(async (refId: string, action: string, options?: { reason?: string }) => {
       events.push(`${name}:${action}:${refId}`)
       return settle(answer(refId))
@@ -174,6 +176,19 @@ beforeEach(() => {
 })
 
 describe('removeUserPostsFromRingHub', () => {
+  it('withdraws an unacknowledged submission before destroying the author key', async () => {
+    mockDb.post.findMany.mockResolvedValue([])
+    mockDb.ringDelivery.findMany.mockResolvedValueOnce([
+      { slug: 'art', uri: 'https://example.org/posts/p1', postId: 'p1', revision: 3 },
+    ])
+    const result = await removeUserPostsFromRingHub('spammer', 'Account removed')
+    expect(author.submitPost).toHaveBeenCalledWith('art', expect.objectContaining({
+      uri: 'https://example.org/posts/p1', revision: 4, updateOnly: true, redact: true,
+    }))
+    expect(events).toEqual(['author:remove:recovered'])
+    expect(result.failed).toEqual([])
+  })
+
   it('removes each post as its author, and one author call covers every ring it reports', async () => {
     mockDb.post.findMany.mockResolvedValue([post('p1', { art: 'ref-art', zines: 'ref-zines' }), post('p2', { art: 'ref-p2' })])
     author = curator('author', (refId) => ({ affectedRings: refId === 'ref-art' ? [{ slug: 'art' }, { slug: 'zines' }] : [] }))

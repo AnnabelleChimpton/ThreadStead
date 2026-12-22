@@ -1,4 +1,5 @@
 // pages/api/users/[username]/badges.ts
+import { activeBadges } from '@/lib/api/ringhub/actor-badges'
 import { db } from '@/lib/config/database/connection'
 import { getPublicRingHubClient } from '@/lib/api/ringhub/ringhub-client'
 import { getUserDID } from '@/lib/api/did/server-did-client'
@@ -50,7 +51,7 @@ export default apiHandler(
           `actor-badges:${userDID}`,
           30_000,
           5 * 60_000,
-          () => publicClient.getActorBadges(userDID, { status: 'active', limit: 100 })
+          () => activeBadges(publicClient, userDID)
         )
 
         // Fetch all unique rings to get their current badge designs.

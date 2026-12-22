@@ -75,7 +75,7 @@ jest.mock('@/lib/config/database/connection', () => ({
     threadRingMember: { updateMany: jest.fn(async () => ({ count: 0 })) },
     threadRing: {
       findMany: jest.fn(async ({ where }: any) => mockLocalDb.rings.filter((r) => where.slug.in.includes(r.slug))),
-      create: jest.fn(async ({ data }: any) => {
+      upsert: jest.fn(async ({ create: data }: any) => {
         const ring = { id: `local-${data.slug}`, slug: data.slug, name: data.name }
         mockLocalDb.rings.push(ring)
         return ring
@@ -91,9 +91,22 @@ jest.mock('@/lib/config/database/connection', () => ({
       findMany: jest.fn(async ({ where }: any) =>
         mockLocalDb.links.filter((l) => l.postId === where.postId && where.threadRingId.in.includes(l.threadRingId))
       ),
-      createMany: jest.fn(async ({ data }: any) => mockLocalDb.links.push(...data)),
+      createManyAndReturn: jest.fn(async ({ data }: any) => {
+        const added = data.filter((row: any) => !mockLocalDb.links.some(link => link.postId === row.postId && link.threadRingId === row.threadRingId))
+        mockLocalDb.links.push(...added)
+        return added
+      }),
     },
-    $transaction: jest.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
+    async $transaction(ops: any) { return typeof ops === 'function' ? ops(this) : Promise.all(ops) },
+    $queryRaw: jest.fn(),
+    $executeRaw: jest.fn(async (_sql, ids, postId) => {
+      mockLocalDb.postRingIds.set(postId, { ...mockLocalDb.postRingIds.get(postId), ...JSON.parse(ids) })
+    }),
+    ringDelivery: {
+      findMany: jest.fn(async () => []),
+      upsert: jest.fn(async ({create}) => ({...create,revision: 1})),
+      updateMany: jest.fn(async () => ({count: 1})),
+    },
   },
 }))
 
@@ -424,6 +437,8 @@ describe('sending an existing post to a ring it missed (POST /api/posts/rings â†
 
   beforeAll(() => {
     second = makeTestClient('second')
+    const { db } = jest.requireMock('@/lib/config/database/connection')
+    db.post.findUnique.mockResolvedValue({ ...post, authorId: 'second' })
     ;(createAuthenticatedRingHubClient as jest.Mock).mockImplementation((userId: 'main' | 'second') =>
       userId === 'main' ? client : makeTestClient(userId)
     )
@@ -580,6 +595,17 @@ describe('owner member management (audit 0.8)', () => {
     const admin = makeTestClient('admin')
     await expect(admin.joinRing(FORK_SLUG)).rejects.toMatchObject({ status: 403 })
     await second.inviteMember(FORK_SLUG, getRuntime().adminActorDid)
+    // Fail the reactivation after consuming the invitation. The same invite
+    // must be usable on retry, with no second invite from a moderator.
+    const hubSql = (sql: string) =>
+      execSync(`psql "${getRuntime().databaseUrl}" -v ON_ERROR_STOP=1 -q`, { input: sql, stdio: ['pipe', 'pipe', 'pipe'] })
+    hubSql(`ALTER TABLE "Membership" ADD CONSTRAINT fail_reactivation CHECK
+      ("actorDid" <> '${getRuntime().adminActorDid}' OR status <> 'ACTIVE') NOT VALID`)
+    try {
+      await expect(admin.joinRing(FORK_SLUG)).rejects.toMatchObject({ status: 500 })
+    } finally {
+      hubSql('ALTER TABLE "Membership" DROP CONSTRAINT fail_reactivation')
+    }
     expect((await admin.joinRing(FORK_SLUG)).membership.status).toBe('ACTIVE')
     await admin.leaveRing(FORK_SLUG)
   })
@@ -880,6 +906,16 @@ describe('deleting an account takes its ring posts off the hub (S-2)', () => {
     ])
     expect(await inFeed(ringSlug, uri('u-stored'))).toBe(false)
     expect(await inFeed(ringSlug, uri('u-legacy'))).toBe(false)
+  })
+
+  test('a lost acknowledgement is withdrawn before deleting the author key', async () => {
+    const target = uri('lost-reply')
+    await second.submitPost(ringSlug, { uri: target, digest: 'sha256:lost' })
+    localDb.ringDelivery.findMany.mockResolvedValueOnce([{ uri: target, postId: 'lost-reply', slug: ringSlug, revision: 1 }])
+    localDb.userDID.findUnique.mockResolvedValue({ userId: 'second' })
+    const result = await removeUserPostsFromRingHub('second', 'itest')
+    expect(result.failed).toEqual([])
+    expect(await inFeed(ringSlug, target)).toBe(false)
   })
 
   test('with the key gone: removed by the ring owner instead', async () => {

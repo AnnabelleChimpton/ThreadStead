@@ -1,5 +1,5 @@
 import { db } from "@/lib/config/database/connection";
-import { removePostFromRingHub } from "@/lib/domain/posts/ringhub-removal";
+import { deleteAndWithdraw } from "@/lib/domain/posts/ringhub-removal";
 import { apiHandler } from "@/lib/api/handler";
 
 export default apiHandler(
@@ -43,18 +43,11 @@ export default apiHandler(
         return res.status(404).json({ error: "Post not found" });
       }
 
-      // Remove the hub PostRefs before the local post goes. The hub only lets
-      // the author (or a ring moderator) curate a PostRef, so this is signed as
-      // the post's author, not the admin or the server. Never blocks deletion.
-      const { synced: ringHubSynced } = await removePostFromRingHub(
+      // The post's author signs the withdrawal, even for an admin deletion.
+      const { synced: ringHubSynced } = await deleteAndWithdraw(
         post,
         `Post deleted by admin: ${adminUser.primaryHandle || adminUser.id}`
       );
-
-      // Delete the post from local database (cascade will handle PostThreadRing associations)
-      await db.post.delete({
-        where: { id: postId },
-      });
 
       res.json({
         success: true,

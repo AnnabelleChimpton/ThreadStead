@@ -7,13 +7,18 @@
  */
 import type { NextApiRequest, NextApiResponse } from 'next'
 
-const mockSubmit = jest.fn()
+const mockSubmit = jest.fn().mockResolvedValue({ id: 'ref1', status: 'ACCEPTED' })
 const mockUpdate = jest.fn()
 
 jest.mock('@/lib/config/database/connection', () => ({
   db: {
+    async $transaction(work: any) { return work(this) },
+    ringDelivery: {
+      createMany: jest.fn(), updateMany: jest.fn(),
+      findMany: jest.fn(async () => [{ postId: 'p1', slug: 'knits', name: 'Cozy Knits', revision: 2, authorId: 'u1', uri: 'https://local.test/post/p1' }])
+    },
     post: {
-      findUnique: jest.fn(async () => ({ id: 'p1', authorId: 'u1', bodyHtml: null, visibility: 'public', contentWarning: null, isSpoiler: false })),
+      findUnique: jest.fn(async () => mockUpdate.mock.results[0]?.value ?? ({ id: 'p1', authorId: 'u1', bodyHtml: null, visibility: 'public', contentWarning: null, isSpoiler: false })),
       update: (...a: unknown[]) => mockUpdate(...a),
     },
   },
@@ -29,7 +34,7 @@ jest.mock('@/lib/webmentions/send', () => ({ queueTellLinkedSites: jest.fn() }))
 import handler from '@/pages/api/posts/update'
 
 const saved = (visibility: string) => ({
-  id: 'p1',
+  id: 'p1', authorId: 'u1',
   title: 'Garden beds',
   bodyText: 'Moved the beds to the sunny side.',
   bodyHtml: null,

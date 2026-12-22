@@ -14,6 +14,12 @@ jest.mock('@/lib/config/database/connection', () => ({
   db: {
     post: { findUnique: jest.fn(), delete: jest.fn() },
     threadRing: { updateMany: jest.fn() },
+    $queryRaw: jest.fn(),
+    postThreadRing: { findMany: jest.fn(async () => []) },
+    ringDelivery: {
+      createMany: jest.fn(), updateMany: jest.fn(), findMany: jest.fn(async () => []),
+      deleteMany: jest.fn(async () => ({ count: 1 })),
+    },
     $transaction: jest.fn(),
   },
 }))
@@ -100,7 +106,7 @@ beforeEach(() => {
   hub = { curatePost: jest.fn(), getRingFeed: jest.fn() }
   ;(createAuthenticatedRingHubClient as jest.Mock).mockReturnValue(hub)
   mockDb.post.delete.mockResolvedValue({})
-  mockDb.$transaction.mockResolvedValue([])
+  mockDb.$transaction.mockImplementation((work: any) => work(mockDb))
 })
 
 describe('DELETE /api/admin/delete-post', () => {
@@ -175,8 +181,16 @@ describe('DELETE /api/admin/delete-post', () => {
     expect(res.jsonBody).toMatchObject({ success: true, ringHubSynced: false })
   })
 
-  test('posts in no rings never touch the hub', async () => {
+  test('an ID without a local link still gets removed', async () => {
     mockDb.post.findUnique.mockResolvedValue(makePost({ threadRings: [] }))
+    hub.curatePost.mockResolvedValue(curateOk('ring-a', 'ring-b'))
+    const { req, res } = makeReqRes('DELETE', { postId: 'local-post-1' })
+    await adminDeleteHandler(req, res)
+    expect(hub.curatePost).toHaveBeenCalledWith('hub-ref-a', 'remove', expect.any(Object))
+  })
+
+  test('posts in no rings never touch the hub', async () => {
+    mockDb.post.findUnique.mockResolvedValue(makePost({ threadRings: [], threadRingPostIds: null }))
     await adminDeleteHandler(...Object.values(makeReqRes('DELETE', { postId: 'local-post-1' })) as [any, any])
 
     expect(createAuthenticatedRingHubClient).not.toHaveBeenCalled()
